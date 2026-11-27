@@ -1,0 +1,16 @@
+zone_id,zone_name,latitude,longitude,region,climate_group,pilot
+TNG,Tanger,35.7595,-5.8340,Tanger-Tétouan-Al Hoceïma,nord-mediterraneen,true
+CAS,Casablanca,33.5731,-7.5898,Casablanca-Settat,atlantique-centre,true
+FES,Fès,34.0331,-5.0003,Fès-Meknès,interieur-nord,true
+RAK,Marrakech,31.6295,-7.9811,Marrakech-Safi,interieur-semi-aride,true
+AGA,Agadir,30.4278,-9.5981,Souss-Massa,atlantique-sud,true
+RBA,Rabat,34.0209,-6.8416,Rabat-Salé-Kénitra,atlantique-nord,false
+MEK,Meknès,33.8935,-5.5473,Fès-Meknès,interieur-nord,false
+OUD,Oujda,34.6814,-1.9086,Oriental,oriental,false
+TET,Tétouan,35.5785,-5.3684,Tanger-Tétouan-Al Hoceïma,nord-mediterraneen,false
+AHU,Al Hoceïma,35.2517,-3.9372,Tanger-Tétouan-Al Hoceïma,nord-mediterraneen,false
+IFR,Ifrane,33.5228,-5.1106,Fès-Meknès,montagne-atlas,false
+BEM,Beni Mellal,32.3373,-6.3498,Béni Mellal-Khénifra,interieur-atlas,false
+OZZ,Ouarzazate,30.9189,-6.8934,Drâa-Tafilalet,sud-aride,false
+ERH,Errachidia,31.9314,-4.4243,Drâa-Tafilalet,sud-aride,false
+EUN,Laâyoune,27.1253,-13.1625,Laâyoune-Sakia El Hamra,saharien,false

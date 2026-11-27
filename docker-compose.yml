@@ -1,0 +1,646 @@
+# =============================================================================
+# MeteoRoute Morocco — docker-compose.yml
+# Architecture Lambda + médaillon Bronze / Silver / Gold sur Delta Lake (MinIO)
+# -----------------------------------------------------------------------------
+# Toujours démarrés : MinIO (+ buckets et comptes) et PostgreSQL.
+# Le reste s'active par profils (poste 16 Go, CDC §9.3) :
+#   speed          NiFi -> Kafka -> Spark Structured Streaming (voie temps réel)
+#   batch          Spark master + worker (historique météo, OSM, Gold, ML)
+#   orchestration  Airflow (scheduler + webserver)
+#   ml             MLflow (suivi des 3 modèles MLlib)
+#   viz            Dashboard « Vigie Météo-Routes » (Streamlit)
+#   monitoring     Prometheus + Grafana (santé technique)
+#
+#   docker compose up -d --build                                   -> cœur seul
+#   docker compose --profile speed up -d --build                   -> flux temps réel
+#   docker compose --profile batch --profile orchestration --profile ml up -d --build
+#
+# Les secrets sont lus dans .env (jamais versionné, voir .env.example).
+# =============================================================================
+
+name: meteoroute
+
+# -----------------------------------------------------------------------------
+# Blocs réutilisables
+# -----------------------------------------------------------------------------
+x-lakehouse-rw-env: &lakehouse-rw-env
+  AWS_ACCESS_KEY_ID: ${LAKEHOUSE_RW_ACCESS_KEY:-lakehouse-rw}
+  AWS_SECRET_ACCESS_KEY: ${LAKEHOUSE_RW_SECRET_KEY:?definir LAKEHOUSE_RW_SECRET_KEY dans .env}
+  AWS_REGION: us-east-1
+  KAFKA_BOOTSTRAP: kafka:9092
+  KAFKA_TOPIC_METEO: ${KAFKA_TOPIC_METEO:-meteo-maroc-live}
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+
+x-spark-conf: &spark-conf
+  - source: spark_defaults
+    target: /opt/spark-conf/spark-defaults.conf
+  - source: spark_metrics
+    target: /opt/spark-conf/metrics.properties
+
+x-spark-image: &spark-image
+  image: meteoroute/spark:3.5.5
+  build:
+    context: ./infra
+    dockerfile_inline: |
+      FROM apache/spark:3.5.5-scala2.12-java17-python3-ubuntu
+      USER root
+      # Jars Delta Lake, S3A (MinIO) et Kafka : même chemin que dans l'image Airflow
+      ADD https://repo1.maven.org/maven2/io/delta/delta-spark_2.12/3.3.2/delta-spark_2.12-3.3.2.jar \
+          https://repo1.maven.org/maven2/io/delta/delta-storage/3.3.2/delta-storage-3.3.2.jar \
+          https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-aws/3.3.4/hadoop-aws-3.3.4.jar \
+          https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bundle/1.12.262/aws-java-sdk-bundle-1.12.262.jar \
+          https://repo1.maven.org/maven2/org/apache/spark/spark-sql-kafka-0-10_2.12/3.5.5/spark-sql-kafka-0-10_2.12-3.5.5.jar \
+          https://repo1.maven.org/maven2/org/apache/spark/spark-token-provider-kafka-0-10_2.12/3.5.5/spark-token-provider-kafka-0-10_2.12-3.5.5.jar \
+          https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/3.4.1/kafka-clients-3.4.1.jar \
+          https://repo1.maven.org/maven2/org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar \
+          /opt/extra-jars/
+      RUN chmod 644 /opt/extra-jars/*.jar \
+       && python3 -m pip install --no-cache-dir --upgrade pip \
+       && python3 -m pip install --no-cache-dir \
+            mlflow-skinny==3.18.0 great_expectations==1.25.0 geopandas==1.1.4 pyogrio==0.13.0 \
+            shapely==2.1.1 pandas==2.1.4 pyarrow==16.1.0 numpy==1.26.4 boto3==1.37.3 requests==2.32.3 \
+            kafka-python==3.0.13 pytest==8.3.5 responses==0.25.7 "moto[s3]==5.2.6" \
+       && python3 -m pip install --no-cache-dir --no-deps delta-spark==3.3.2
+      ENV SPARK_CONF_DIR=/opt/spark-conf \
+          PYTHONPATH=/opt/meteoroute:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
+      USER spark
+
+x-airflow-common: &airflow-common
+  image: meteoroute/airflow:2.11.0
+  build:
+    context: ./infra
+    dockerfile_inline: |
+      FROM apache/airflow:2.11.0-python3.10
+      USER root
+      # Java pour lancer les jobs Spark (driver en mode client vers spark-master)
+      RUN mkdir -p /usr/share/man/man1 \
+       && apt-get update \
+       && apt-get install -y --no-install-recommends openjdk-17-jre-headless procps \
+       && apt-get clean && rm -rf /var/lib/apt/lists/* \
+       && ln -s "$$(dirname "$$(dirname "$$(readlink -f "$$(command -v java)")")")" /opt/java
+      ADD https://repo1.maven.org/maven2/io/delta/delta-spark_2.12/3.3.2/delta-spark_2.12-3.3.2.jar \
+          https://repo1.maven.org/maven2/io/delta/delta-storage/3.3.2/delta-storage-3.3.2.jar \
+          https://repo1.maven.org/maven2/org/apache/hadoop/hadoop-aws/3.3.4/hadoop-aws-3.3.4.jar \
+          https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bundle/1.12.262/aws-java-sdk-bundle-1.12.262.jar \
+          https://repo1.maven.org/maven2/org/apache/spark/spark-sql-kafka-0-10_2.12/3.5.5/spark-sql-kafka-0-10_2.12-3.5.5.jar \
+          https://repo1.maven.org/maven2/org/apache/spark/spark-token-provider-kafka-0-10_2.12/3.5.5/spark-token-provider-kafka-0-10_2.12-3.5.5.jar \
+          https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/3.4.1/kafka-clients-3.4.1.jar \
+          https://repo1.maven.org/maven2/org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar \
+          /opt/extra-jars/
+      RUN chmod 644 /opt/extra-jars/*.jar
+      ENV JAVA_HOME=/opt/java SPARK_CONF_DIR=/opt/spark-conf PYTHONPATH=/opt/meteoroute
+      USER airflow
+      # pyspark 3.5.5 est imposé par les contraintes Airflow 2.11.0 = même version que le cluster
+      RUN pip install --no-cache-dir "apache-airflow==2.11.0" \
+            apache-airflow-providers-apache-spark delta-spark==3.3.2 \
+            mlflow-skinny==3.18.0 great_expectations==1.25.0 geopandas==1.1.4 pyogrio==0.13.0 \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.11.0/constraints-3.10.txt"
+  user: "${AIRFLOW_UID:-50000}:0"
+  environment: &airflow-env
+    <<: *lakehouse-rw-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-meteoroute}:${POSTGRES_PASSWORD:?definir POSTGRES_PASSWORD dans .env}@postgres:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY:?definir AIRFLOW_WEBSERVER_SECRET_KEY dans .env}
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: utc
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW__METRICS__STATSD_ON: "true"
+    AIRFLOW__METRICS__STATSD_HOST: statsd-exporter
+    AIRFLOW__METRICS__STATSD_PORT: "9125"
+    AIRFLOW__METRICS__STATSD_PREFIX: airflow
+    # Connexion utilisée par SparkSubmitOperator -> spark://spark-master:7077
+    AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "spark://spark-master", "port": 7077, "extra": {"deploy-mode": "client"}}'
+  volumes:
+    - ./orchestration/airflow/dags:/opt/airflow/dags
+    - airflow_logs:/opt/airflow/logs
+    - .:/opt/meteoroute:ro
+  configs: *spark-conf
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+
+  # ===========================================================================
+  # CŒUR — stockage lakehouse et métadonnées (toujours actif)
+  # ===========================================================================
+  minio:
+    image: pgsty/silo:RELEASE.2026-10-15T00-00-00Z   # fork maintenu de MinIO (mêmes variables MINIO_*, console complète)
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?definir MINIO_ROOT_PASSWORD dans .env}
+      MINIO_PROMETHEUS_AUTH_TYPE: public
+    ports:
+      - "127.0.0.1:9000:9000"   # API S3
+      - "127.0.0.1:9001:9001"   # console web
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Crée les buckets du médaillon + un compte lecture/écriture et un compte lecture seule (CDC §8.2)
+  minio-init:
+    image: pgsty/mc:latest   # client mc du fork Silo
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?definir MINIO_ROOT_PASSWORD dans .env}
+      RW_KEY: ${LAKEHOUSE_RW_ACCESS_KEY:-lakehouse-rw}
+      RW_SECRET: ${LAKEHOUSE_RW_SECRET_KEY:?definir LAKEHOUSE_RW_SECRET_KEY dans .env}
+      RO_KEY: ${DASHBOARD_RO_ACCESS_KEY:-dashboard-ro}
+      RO_SECRET: ${DASHBOARD_RO_SECRET_KEY:?definir DASHBOARD_RO_SECRET_KEY dans .env}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set lake http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        for b in bronze silver gold quarantine mlflow; do mc mb --ignore-existing "lake/$$b"; done
+        mc admin user add lake "$$RW_KEY" "$$RW_SECRET"
+        mc admin policy attach lake readwrite --user "$$RW_KEY" || true
+        mc admin user add lake "$$RO_KEY" "$$RO_SECRET"
+        mc admin policy attach lake readonly --user "$$RO_KEY" || true
+        echo "MinIO pret : buckets bronze/silver/gold/quarantine/mlflow + comptes RW et RO"
+    restart: "no"
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-meteoroute}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?definir POSTGRES_PASSWORD dans .env}
+      POSTGRES_DB: airflow
+    configs:
+      - source: postgres_init
+        target: /docker-entrypoint-initdb.d/01-mlflow.sql
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ===========================================================================
+  # PROFIL speed — voie temps réel : NiFi -> Kafka -> Spark Structured Streaming
+  # ===========================================================================
+  kafka:
+    image: apache/kafka:3.8.0
+    profiles: ["speed"]
+    hostname: kafka
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-MkU3OEVBNTcwNTJENDM2Qk}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:29092:29092"   # accès depuis votre poste (scripts Python)
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  # Création explicite des topics (auto-création désactivée)
+  kafka-init:
+    image: apache/kafka:3.8.0
+    profiles: ["speed"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      TOPIC: ${KAFKA_TOPIC_METEO:-meteo-maroc-live}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        T=/opt/kafka/bin/kafka-topics.sh
+        $$T --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 3 --replication-factor 1 --config retention.ms=604800000
+        $$T --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC-dlq" --partitions 1 --replication-factor 1
+        $$T --bootstrap-server kafka:9092 --list
+    restart: "no"
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    profiles: ["speed"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: meteoroute
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports:
+      - "127.0.0.1:8090:8080"
+    restart: unless-stopped
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.7.0
+    profiles: ["speed"]
+    command: ["--kafka.server=kafka:9092"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  nifi:
+    image: apache/nifi:1.28.1
+    profiles: ["speed"]
+    environment:
+      NIFI_WEB_HTTPS_PORT: "8443"
+      NIFI_WEB_PROXY_HOST: localhost:8443,127.0.0.1:8443
+      SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_USERNAME:-admin}
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:?definir NIFI_PASSWORD (12 caracteres min) dans .env}
+      NIFI_SENSITIVE_PROPS_KEY: ${NIFI_SENSITIVE_PROPS_KEY:?definir NIFI_SENSITIVE_PROPS_KEY (12 caracteres min) dans .env}
+      NIFI_JVM_HEAP_INIT: 512m
+      NIFI_JVM_HEAP_MAX: 1g
+      # Lisibles dans NiFi avec ${KAFKA_BOOTSTRAP} et ${KAFKA_TOPIC_METEO}
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_TOPIC_METEO: ${KAFKA_TOPIC_METEO:-meteo-maroc-live}
+    ports:
+      - "127.0.0.1:8443:8443"   # https://localhost:8443/nifi
+    volumes:
+      - nifi_conf:/opt/nifi/nifi-current/conf
+      - nifi_database:/opt/nifi/nifi-current/database_repository
+      - nifi_flowfile:/opt/nifi/nifi-current/flowfile_repository
+      - nifi_content:/opt/nifi/nifi-current/content_repository
+      - nifi_provenance:/opt/nifi/nifi-current/provenance_repository
+      - nifi_state:/opt/nifi/nifi-current/state
+      - ./ingestion/nifi:/opt/nifi/meteoroute:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Consommateur Kafka -> Bronze (Delta sur MinIO). Attend que le job existe dans le dépôt.
+  spark-streaming:
+    <<: *spark-image
+    profiles: ["speed"]
+    hostname: spark-streaming
+    command:
+      - bash
+      - -c
+      - |
+        JOB=/opt/meteoroute/processing/streaming/meteo_live_to_bronze.py
+        if [ ! -f "$$JOB" ]; then echo "En attente du job $$JOB"; exec sleep infinity; fi
+        exec /opt/spark/bin/spark-submit --master "local[2]" --driver-memory 1g "$$JOB"
+    environment: *lakehouse-rw-env
+    volumes:
+      - .:/opt/meteoroute:ro
+    configs: *spark-conf
+    ports:
+      - "127.0.0.1:4040:4040"   # Spark UI du streaming
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ===========================================================================
+  # PROFIL tools — conteneur à la demande pour les collecteurs, jobs ponctuels et tests
+  #   docker compose run --rm ingestion python3 -m ingestion.open_meteo.collect_archive --start 2024-01-01 --end 2025-12-31
+  #   docker compose run --rm ingestion /opt/spark/bin/spark-submit --master "local[2]" processing/batch/meteo_archive_to_bronze.py
+  #   docker compose run --rm ingestion python3 -m pytest tests -q -p no:cacheprovider
+  # ===========================================================================
+  ingestion:
+    <<: *spark-image
+    profiles: ["tools"]
+    working_dir: /opt/meteoroute
+    command: ["bash"]
+    environment:
+      <<: *lakehouse-rw-env
+      S3_ENDPOINT: http://minio:9000
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - .:/opt/meteoroute
+    configs: *spark-conf
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+
+  # ===========================================================================
+  # PROFIL batch — voie batch : cluster Spark standalone
+  # ===========================================================================
+  spark-master:
+    <<: *spark-image
+    profiles: ["batch"]
+    hostname: spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master"]
+    configs: *spark-conf
+    ports:
+      - "127.0.0.1:18080:8080"  # Spark Master UI : http://localhost:18080 (8080 souvent réservé par Windows)
+    restart: unless-stopped
+
+  spark-worker:
+    <<: *spark-image
+    profiles: ["batch"]
+    hostname: spark-worker
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    environment:
+      <<: *lakehouse-rw-env
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+    volumes:
+      - .:/opt/meteoroute:ro
+    configs: *spark-conf
+    ports:
+      - "127.0.0.1:8081:8081"   # Spark Worker UI
+    depends_on:
+      - spark-master
+    restart: unless-stopped
+
+  # ===========================================================================
+  # PROFIL orchestration — Airflow (LocalExecutor)
+  # ===========================================================================
+  airflow-init:
+    <<: *airflow-common
+    profiles: ["orchestration"]
+    command: version
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?definir AIRFLOW_ADMIN_PASSWORD dans .env}
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    profiles: ["orchestration"]
+    command: webserver
+    ports:
+      - "127.0.0.1:8088:8080"   # http://localhost:8088
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on: &airflow-deps
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+      statsd-exporter:
+        condition: service_started
+    restart: unless-stopped
+
+  # Les tâches (et donc les drivers Spark) tournent ici : les executors doivent pouvoir le joindre
+  airflow-scheduler:
+    <<: *airflow-common
+    profiles: ["orchestration"]
+    hostname: airflow-scheduler
+    command: scheduler
+    environment:
+      <<: *airflow-env
+      SPARK_LOCAL_HOSTNAME: airflow-scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on: *airflow-deps
+    restart: unless-stopped
+
+  statsd-exporter:
+    image: prom/statsd-exporter:v0.26.1
+    profiles: ["orchestration"]
+    restart: unless-stopped
+
+  # ===========================================================================
+  # PROFIL ml — MLflow (métadonnées PostgreSQL, modèles dans MinIO s3://mlflow)
+  # ===========================================================================
+  mlflow:
+    image: meteoroute/mlflow:3.18.0
+    profiles: ["ml"]
+    build:
+      context: ./infra
+      dockerfile_inline: |
+        FROM python:3.10-slim
+        RUN pip install --no-cache-dir mlflow==3.18.0 psycopg2-binary==2.9.13 boto3==1.37.3 \
+         && useradd -m mlflow
+        USER mlflow
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --workers=2
+      - --allowed-hosts=mlflow,mlflow:5000,localhost:*,127.0.0.1:*
+      - --cors-allowed-origins=http://localhost:5500,http://127.0.0.1:5500
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${POSTGRES_USER:-meteoroute}:${POSTGRES_PASSWORD:?definir POSTGRES_PASSWORD dans .env}@postgres:5432/mlflow
+      MLFLOW_ARTIFACTS_DESTINATION: s3://mlflow
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${LAKEHOUSE_RW_ACCESS_KEY:-lakehouse-rw}
+      AWS_SECRET_ACCESS_KEY: ${LAKEHOUSE_RW_SECRET_KEY:?definir LAKEHOUSE_RW_SECRET_KEY dans .env}
+    ports:
+      - "127.0.0.1:5500:5000"   # http://localhost:5500
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ===========================================================================
+  # PROFIL viz — dashboard métier (lecture seule sur Gold)
+  # ===========================================================================
+  dashboard:
+    image: meteoroute/dashboard:1.0
+    profiles: ["viz"]
+    build:
+      context: ./dashboard
+      dockerfile_inline: |
+        FROM python:3.11-slim
+        RUN pip install --no-cache-dir streamlit==1.67.0 deltalake==1.7.0 pandas==2.2.3 pyarrow==18.1.0 pydeck==0.9.3 \
+         && useradd -m dash
+        USER dash
+        WORKDIR /app
+    command:
+      - sh
+      - -c
+      - |
+        if [ ! -f app.py ]; then echo "En attente de dashboard/app.py"; exec sleep infinity; fi
+        exec streamlit run app.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true
+    environment:
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: ${DASHBOARD_RO_ACCESS_KEY:-dashboard-ro}
+      S3_SECRET_KEY: ${DASHBOARD_RO_SECRET_KEY:?definir DASHBOARD_RO_SECRET_KEY dans .env}
+      GOLD_URI: s3://gold
+    volumes:
+      - ./dashboard:/app:ro
+    ports:
+      - "127.0.0.1:8501:8501"   # http://localhost:8501
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ===========================================================================
+  # PROFIL monitoring — santé technique (séparée des alertes métier)
+  # ===========================================================================
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    profiles: ["monitoring"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    configs:
+      - source: prometheus_config
+        target: /etc/prometheus/prometheus.yml
+    volumes:
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    profiles: ["monitoring"]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?definir GRAFANA_ADMIN_PASSWORD dans .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    configs:
+      - source: grafana_datasource
+        target: /etc/grafana/provisioning/datasources/prometheus.yml
+      - source: grafana_dashboards
+        target: /etc/grafana/provisioning/dashboards/meteoroute.yml
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro   # vos dashboards JSON versionnés
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+# -----------------------------------------------------------------------------
+# Fichiers de configuration intégrés (montés en lecture seule dans les conteneurs)
+# -----------------------------------------------------------------------------
+configs:
+  spark_defaults:
+    content: |
+      # Delta Lake
+      spark.sql.extensions                          io.delta.sql.DeltaSparkSessionExtension
+      spark.sql.catalog.spark_catalog               org.apache.spark.sql.delta.catalog.DeltaCatalog
+      # Jars présents au même chemin dans les images Spark et Airflow
+      spark.driver.extraClassPath                   /opt/extra-jars/*
+      spark.executor.extraClassPath                 /opt/extra-jars/*
+      # MinIO via S3A (identifiants lus dans AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)
+      spark.hadoop.fs.s3a.endpoint                  http://minio:9000
+      spark.hadoop.fs.s3a.path.style.access         true
+      spark.hadoop.fs.s3a.connection.ssl.enabled    false
+      spark.hadoop.fs.s3a.impl                      org.apache.hadoop.fs.s3a.S3AFileSystem
+      spark.hadoop.fs.s3a.aws.credentials.provider  com.amazonaws.auth.EnvironmentVariableCredentialsProvider
+      # Conventions projet (CDC §2.5 : tout en UTC)
+      spark.sql.session.timeZone                    UTC
+      spark.sql.shuffle.partitions                  8
+      # Supervision Prometheus
+      spark.ui.prometheus.enabled                   true
+      spark.sql.streaming.metricsEnabled            true
+
+  spark_metrics:
+    content: |
+      *.sink.prometheusServlet.class=org.apache.spark.metrics.sink.PrometheusServlet
+      *.sink.prometheusServlet.path=/metrics/prometheus
+      master.sink.prometheusServlet.path=/metrics/master/prometheus
+      applications.sink.prometheusServlet.path=/metrics/applications/prometheus
+
+  postgres_init:
+    content: |
+      -- La base "airflow" est créée par POSTGRES_DB ; base séparée pour MLflow
+      CREATE DATABASE mlflow;
+
+  prometheus_config:
+    content: |
+      global:
+        scrape_interval: 15s
+      scrape_configs:
+        - job_name: prometheus
+          static_configs: [{ targets: ["localhost:9090"] }]
+        - job_name: minio
+          metrics_path: /minio/v2/metrics/cluster
+          static_configs: [{ targets: ["minio:9000"] }]
+        - job_name: kafka
+          static_configs: [{ targets: ["kafka-exporter:9308"] }]
+        - job_name: airflow
+          static_configs: [{ targets: ["statsd-exporter:9102"] }]
+        - job_name: spark-master
+          metrics_path: /metrics/master/prometheus
+          static_configs: [{ targets: ["spark-master:8080"] }]
+        - job_name: spark-streaming
+          metrics_path: /metrics/prometheus
+          static_configs: [{ targets: ["spark-streaming:4040"] }]
+        # Actif après ajout d'un PrometheusReportingTask (port 9092) dans NiFi
+        - job_name: nifi
+          static_configs: [{ targets: ["nifi:9092"] }]
+
+  grafana_datasource:
+    content: |
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          uid: prometheus
+          type: prometheus
+          access: proxy
+          url: http://prometheus:9090
+          isDefault: true
+
+  grafana_dashboards:
+    content: |
+      apiVersion: 1
+      providers:
+        - name: meteoroute
+          folder: MeteoRoute
+          type: file
+          options:
+            path: /etc/grafana/dashboards
+
+volumes:
+  minio_data:
+  postgres_data:
+  kafka_data:
+  nifi_conf:
+  nifi_database:
+  nifi_flowfile:
+  nifi_content:
+  nifi_provenance:
+  nifi_state:
+  airflow_logs:
+  prometheus_data:
+  grafana_data:

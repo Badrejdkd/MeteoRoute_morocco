@@ -1,0 +1,92 @@
+[
+  {
+    "zone_id": "TNG",
+    "zone_name": "Tanger",
+    "latitude": 35.7595,
+    "longitude": -5.834
+  },
+  {
+    "zone_id": "CAS",
+    "zone_name": "Casablanca",
+    "latitude": 33.5731,
+    "longitude": -7.5898
+  },
+  {
+    "zone_id": "FES",
+    "zone_name": "Fès",
+    "latitude": 34.0331,
+    "longitude": -5.0003
+  },
+  {
+    "zone_id": "RAK",
+    "zone_name": "Marrakech",
+    "latitude": 31.6295,
+    "longitude": -7.9811
+  },
+  {
+    "zone_id": "AGA",
+    "zone_name": "Agadir",
+    "latitude": 30.4278,
+    "longitude": -9.5981
+  },
+  {
+    "zone_id": "RBA",
+    "zone_name": "Rabat",
+    "latitude": 34.0209,
+    "longitude": -6.8416
+  },
+  {
+    "zone_id": "MEK",
+    "zone_name": "Meknès",
+    "latitude": 33.8935,
+    "longitude": -5.5473
+  },
+  {
+    "zone_id": "OUD",
+    "zone_name": "Oujda",
+    "latitude": 34.6814,
+    "longitude": -1.9086
+  },
+  {
+    "zone_id": "TET",
+    "zone_name": "Tétouan",
+    "latitude": 35.5785,
+    "longitude": -5.3684
+  },
+  {
+    "zone_id": "AHU",
+    "zone_name": "Al Hoceïma",
+    "latitude": 35.2517,
+    "longitude": -3.9372
+  },
+  {
+    "zone_id": "IFR",
+    "zone_name": "Ifrane",
+    "latitude": 33.5228,
+    "longitude": -5.1106
+  },
+  {
+    "zone_id": "BEM",
+    "zone_name": "Beni Mellal",
+    "latitude": 32.3373,
+    "longitude": -6.3498
+  },
+  {
+    "zone_id": "OZZ",
+    "zone_name": "Ouarzazate",
+    "latitude": 30.9189,
+    "longitude": -6.8934
+  },
+  {
+    "zone_id": "ERH",
+    "zone_name": "Errachidia",
+    "latitude": 31.9314,
+    "longitude": -4.4243
+  },
+  {
+    "zone_id": "EUN",
+    "zone_name": "Laâyoune",
+    "latitude": 27.1253,
+    "longitude": -13.1625
+  }
+]

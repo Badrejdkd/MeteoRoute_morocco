@@ -1,0 +1,16 @@
+# Dépendances pour lancer les tests hors Docker (Python 3.10 ou 3.11 + Java 17).
+# Dans Docker, tout est déjà installé : docker compose run --rm ingestion python3 -m pytest tests -q -p no:cacheprovider
+pyspark==3.5.5
+delta-spark==3.3.2
+pytest==8.3.5
+responses==0.25.7
+moto[s3]==5.2.6
+boto3==1.37.3
+requests==2.32.3
+geopandas==1.1.4
+pyogrio==0.13.0
+shapely==2.1.1
+pandas==2.1.4
+pyarrow==16.1.0
+numpy==1.26.4
+kafka-python==3.0.13

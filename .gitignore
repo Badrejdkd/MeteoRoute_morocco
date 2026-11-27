@@ -1,0 +1,15 @@
+.env
+data/*
+!data/sample/
+__pycache__/
+*.pyc
+.venv/
+mlruns/
+spark-warehouse/
+checkpoints/
+.pytest_cache/
+*.log
+
+# Fichiers locaux, hors dépôt d'équipe
+Claude outputs/
+docker-compose-1.yml
