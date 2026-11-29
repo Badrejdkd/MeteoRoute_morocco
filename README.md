@@ -7,7 +7,7 @@ avec Kafka, NiFi, Spark, Airflow, MLflow et Grafana dans Docker Compose.
 | Pôle | Partie | Statut | Guide |
 |---|---|---|---|
 | R1 — Ingestion & flux | Sources → Bronze (archive, temps réel, OSM) | ✅ Prêt | ce fichier + [`ingestion/README.md`](ingestion/README.md) |
-| R2 — Lakehouse & SIG | Bronze → Silver, qualité, jointure spatiale | à compléter | — |
+| R2 — Lakehouse & SIG | Bronze → Silver, qualité, jointure spatiale | ✅ Prêt | [`README_douaekouchih.md`](README_douaekouchih.md) |
 | R3 — Analytique & ML | Gold, cube, 3 modèles MLlib | à compléter | — |
 | R4 — Orchestration & supervision | Airflow, dashboard, Grafana | à compléter | — |
 
@@ -57,8 +57,8 @@ docker compose --profile tools build ingestion
 # 3. Démarrer le cœur : MinIO + PostgreSQL (+ création des buckets et des comptes)
 docker compose up -d
 
-# 4. Vérifier que tout est en place : doit afficher "57 passed"
-docker compose run --rm ingestion python3 -m pytest tests -q -p no:cacheprovider
+# 4. Vérifier que tout est en place : doit afficher "531 passed" (57 R1 + 474 R2)
+docker compose run --rm --no-deps -e "PYSPARK_SUBMIT_ARGS=--driver-memory 4g pyspark-shell" ingestion python3 -m pytest tests -q -p no:cacheprovider
 ```
 
 ---
@@ -190,7 +190,7 @@ des **profils**, pour ne lancer que ce dont on a besoin (CDC §9.3 : poste de 16
 | Profil | Services | Ports (http://localhost:…) | Quand l'utiliser |
 |---|---|---|---|
 | *(aucun)* — cœur | `minio`, `minio-init`, `postgres` | 9001 (console MinIO), 9000 (API S3) | Toujours |
-| `speed` | `kafka`, `kafka-init`, `kafka-ui`, `kafka-exporter`, `nifi`, `spark-streaming` | 8090 (Kafka UI), 8443 (NiFi, **https**), 4040 (Spark UI), 29092 (Kafka) | Voie temps réel |
+| `speed` | `kafka`, `kafka-init`, `kafka-ui`, `kafka-exporter`, `nifi`, `spark-streaming`, `spark-streaming-silver` | 8090 (Kafka UI), 8443 (NiFi, **https**), 4040 (Spark Bronze), 4041 (Spark Silver), 29092 (Kafka) | Voie temps réel |
 | `batch` | `spark-master`, `spark-worker` | 18080 (Spark Master), 8081 (Worker) | Jobs Spark du cluster (requis par Airflow) |
 | `orchestration` | `airflow-init`, `airflow-webserver`, `airflow-scheduler`, `statsd-exporter` | 8088 (Airflow) | Airflow, **toujours avec `batch`** |
 | `ml` | `mlflow` | 5500 (MLflow) | Suivi des modèles ML |
@@ -214,7 +214,7 @@ docker compose --profile speed up -d --build kafka kafka-init kafka-ui spark-str
 docker compose logs -f nifi                       # attendre "NiFi has started", puis Ctrl+C
 docker compose logs -f spark-streaming            # doit afficher "meteo-maroc-live -> s3a://bronze/..."
 docker compose run --rm ingestion python3 -m ingestion.nifi.deploy_flow   # créer le flux NiFi (une fois)
-docker compose stop nifi spark-streaming kafka-ui kafka-exporter kafka    # arrêter
+docker compose stop spark-streaming-silver nifi spark-streaming kafka-ui kafka-exporter kafka    # arrêter
 ```
 
 ### `batch` : cluster Spark
@@ -261,7 +261,7 @@ docker compose stop prometheus grafana
 
 ```powershell
 docker compose --profile tools build ingestion                              # (re)construire l'image
-docker compose run --rm ingestion python3 -m pytest tests -q -p no:cacheprovider    # tests
+docker compose run --rm --no-deps -e "PYSPARK_SUBMIT_ARGS=--driver-memory 4g pyspark-shell" ingestion python3 -m pytest tests -q -p no:cacheprovider    # tests
 docker compose run --rm ingestion /opt/spark/bin/pyspark --master "local[2]"        # explorer les données
 docker compose run --rm ingestion /opt/spark/bin/spark-sql --master "local[2]"      # requêtes SQL
 ```
@@ -299,8 +299,9 @@ dans `.env`. `docker compose up -d` les démarre alors automatiquement.
 | NiFi | **https**://localhost:8443/nifi | `NIFI_USERNAME` / `NIFI_PASSWORD` | Groupe *MeteoRoute Forecast* (accepter le certificat auto-signé) |
 | Kafka UI | http://localhost:8090 | — | Topic `meteo-maroc-live` → *Messages* |
 | Spark Streaming | http://localhost:4040 | — | Onglet *Structured Streaming* |
+| Spark Streaming Silver | http://localhost:4041 | — | Transformation Forecast Bronze → Silver |
 | Spark Master | http://localhost:18080 | — | Profil `batch` |
-| Airflow | http://localhost:8088 | `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` | DAG `bronze_meteo_archive`, `bronze_osm_roads` (profils `batch` + `orchestration`) |
+| Airflow | http://localhost:8088 | `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` | DAGs `bronze_meteo_archive`, `bronze_osm_roads`, `silver_meteo_archive`, `silver_osm_spatial` (profils `batch` + `orchestration`) |
 | Grafana | http://localhost:3000 | `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | Profil `monitoring` |
 
 ---
@@ -316,7 +317,7 @@ docker compose --profile speed up -d
 docker compose ps
 
 # Arrêter la voie temps réel (les données restent dans MinIO)
-docker compose stop nifi spark-streaming kafka-ui kafka
+docker compose stop spark-streaming-silver nifi spark-streaming kafka-ui kafka
 
 # Tout arrêter
 docker compose --profile "*" stop
@@ -360,7 +361,7 @@ Les messages du rejeu sont marqués `data_type=replay` : ils ne se font jamais p
 |---|---|
 | `required variable ... is missing a value` | Le `.env` est absent ou incomplet : `copy .env.example .env`, puis compléter |
 | `Bucket 'bronze' inaccessible` | `docker compose up -d`, puis `docker compose logs minio-init` |
-| Des tests en `skipped` au lieu de `57 passed` | L'image n'est pas à jour : `docker compose --profile tools build ingestion` |
+| Des tests en `skipped` au lieu de `531 passed` | L'image n'est pas à jour : `docker compose --profile tools build ingestion` |
 | Le téléchargement de NiFi semble bloqué | `Ctrl+C`, puis `docker pull apache/nifi:1.28.1` pour voir la progression, et relancer |
 | La page NiFi ne s'ouvre pas | Attendre 2 à 3 minutes après le démarrage, et utiliser **https** |
 | `Connexion refusée par NiFi` | Vérifier `NIFI_PASSWORD` dans `.env` (12 caractères minimum) |
@@ -386,6 +387,26 @@ Les messages du rejeu sont marqués `data_type=replay` : ils ne se font jamais p
 
 Contrats complets des colonnes, configuration NiFi détaillée, garanties et traçabilité avec le cahier des charges :
 **[`ingestion/README.md`](ingestion/README.md)**.
+
+---
+
+## 12. Contribution R2 — Lakehouse & SIG (Douae Kouchih)
+
+Guide complet : **[`README_douaekouchih.md`](README_douaekouchih.md)**.
+
+Après alimentation de Bronze, activer les DAGs `silver_meteo_archive` et `silver_osm_spatial` avant de déclencher les imports Bronze. Si Bronze existe déjà, déclencher les DAGs Silver manuellement. Le profil `speed` démarre aussi `spark-streaming-silver` (checkpoint persistant, attente de la table Bronze). Ne pas lancer simultanément un second job Forecast avec le même checkpoint.
+
+| Table Delta | Chemin | Grain |
+|---|---|---|
+| Historique météo | `s3a://silver/meteo_hourly` | Zone × heure × type × modèle |
+| Forecast | `s3a://silver/meteo_forecast` | Zone × instant valide × type × modèle × collecte × type d'observation |
+| Routes | `s3a://silver/osm_roads` | Tronçon géométrique × snapshot |
+| Buffers | `s3a://silver/zone_buffers` | Zone × rayon |
+| Pont spatial | `s3a://gold/bridge_zone_road` | Zone × tronçon × snapshot × rayon |
+
+Sur un poste de 16 Go, privilégier les profils nécessaires et arrêter le streaming pendant les traitements SIG lourds. Les commandes manuelles, contrats de données, rapports qualité et procédures de reprise sont détaillés dans le guide R2. Les données restent dans les volumes locaux ; elles ne sont pas transférées par Git.
+
+Validation du 28 novembre 2026 : 657 360 observations historiques, 450 observations Forecast (trois collectes), 428 414 routes Silver et 139 167 associations Gold pour le snapshot testé et un rayon de 10 km. Suite globale : **531 tests réussis**, 1 avertissement, 525,34 s. Les volumes Forecast et OSM évoluent avec les collectes. Le rayon de 10 km est une hypothèse configurable, pas une résolution officielle de l'API. Le déclenchement automatique du DAG météo et l'exécution manuelle du DAG spatial sont validés ; le déclenchement automatique spatial et la reproduction intégrale sur poste vierge restent à vérifier.
 
 ---
 
