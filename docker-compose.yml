@@ -113,6 +113,8 @@ x-airflow-common: &airflow-common
     AIRFLOW__METRICS__STATSD_PREFIX: airflow
     # Connexion utilisée par SparkSubmitOperator -> spark://spark-master:7077
     AIRFLOW_CONN_SPARK_DEFAULT: '{"conn_type": "spark", "host": "spark://spark-master", "port": 7077, "extra": {"deploy-mode": "client"}}'
+    # R2 : connexion Spark locale pour les traitements SIG
+    AIRFLOW_CONN_SPARK_LOCAL: '{"conn_type": "spark", "host": "local[2]", "extra": {"deploy-mode": "client"}}'
   volumes:
     - ./orchestration/airflow/dags:/opt/airflow/dags
     - airflow_logs:/opt/airflow/logs
@@ -319,6 +321,33 @@ services:
         condition: service_completed_successfully
       minio-init:
         condition: service_completed_successfully
+    restart: unless-stopped
+
+  # R2 : transformation continue Bronze -> Silver (Delta Lake + qualité).
+  spark-streaming-silver:
+    <<: *spark-image
+    profiles: ["speed"]
+    hostname: spark-streaming-silver
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - "local[2]"
+      - --driver-memory
+      - 2g
+      - /opt/meteoroute/processing/streaming/meteo_forecast_to_silver.py
+      - --trigger
+      - "1 minute"
+    environment: *lakehouse-rw-env
+    volumes:
+      - .:/opt/meteoroute:ro
+    configs: *spark-conf
+    ports:
+      - "127.0.0.1:4041:4040"
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      spark-streaming:
+        condition: service_started
     restart: unless-stopped
 
   # ===========================================================================

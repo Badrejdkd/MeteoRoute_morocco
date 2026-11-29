@@ -14,3 +14,7 @@ pandas==2.1.4
 pyarrow==16.1.0
 numpy==1.26.4
 kafka-python==3.0.13
+
+# R2 - Lakehouse, qualité des données et SIG
+great-expectations==1.25.0
+pyproj==3.7.1
