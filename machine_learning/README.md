@@ -116,3 +116,57 @@ Pour reproduire les tests R3.5, configurer le venv et les variables Spark comme 
 ```powershell
 & $env:PYSPARK_PYTHON -m pytest tests/unit/test_ml_evaluation.py -q -p no:cacheprovider
 ```
+
+## R3.6 — inférence et interface R4
+
+`machine_learning.inference.build_fact_vigilance` ne fait aucun `fit`. Il exige un `FrozenSelection` R3.5 contenant un `PipelineModel` en mémoire, vérifie les étapes, les colonnes et leur ordre, puis reconstruit les features avec `prepare_history` et `build_features` de R3.3. Les données d'autres types météo et modèles source sont écartées ; les doublons horaires historiques sont refusés. Les lignes avec au moins une feature manquante sont exclues et comptabilisées. Aucune ligne complète, un modèle absent ou incompatible, ou une probabilité invalide arrête le traitement. Les lags et fenêtres sont calculés à partir d'heures au plus égales à t, sur un historique fourni avec au moins six heures de contexte. Les colonnes de features préexistantes dans l'entrée ne sont pas utilisées.
+
+Seul `historical_replay` est autorisé. Les réanalyses ne prouvent pas leur disponibilité à t ; ce mode est une **simulation rétrospective**, pas une prévision opérationnelle. L'entrée peut contenir des prévisions, mais elles ne sont pas utilisées. Le mode actualisé est désactivé : son activation nécessite notamment une source connue disponible à t, des heures d'émission et de collecte distinguées, une gestion des révisions et un contrat de features validé sans fuite. `fetched_at_utc` est l'heure de collecte de la ligne à t, pas une heure officielle d'émission ni la preuve de disponibilité de toutes les valeurs de fenêtre ; `weather_issued_at_utc` est NULL, car le contrat Gold actuel ne la fournit pas.
+
+### Contrat du fait vigilance
+
+Une ligne par **(run_id, zone_id, decision_time_utc)** ; un run est immuable, associé à un seul modèle, seuil et jeu d'entrée. `horizon_start_utc=t+1 h` et `horizon_end_utc=t+3 h` représentent un événement au moins une fois sur ces trois heures, et non trois prédictions horaires distinctes. Le schéma produit est :
+
+| Colonnes | Type Spark | Sens |
+| --- | --- | --- |
+| `run_id`, `zone_id` | string | identifiant de run et zone |
+| `decision_time_utc`, `horizon_start_utc`, `horizon_end_utc` | timestamp | décision et bornes UTC inclusives de l'horizon |
+| `model_prediction`, `predicted_class` | int | sortie native du classifieur et classe après seuil gelé |
+| `positive_probability`, `decision_threshold` | double | probabilité brute positive et seuil R3.5 |
+| `precip_threshold_mm`, `gust_threshold_kmh` | double | seuils expérimentaux définissant le label appris |
+| `algorithm`, `model_id`, `model_version` | string | algorithme et identité/version déclarées du modèle |
+| `dataset_version`, `training_dataset_provenance`, `weather_source_model` | string | version d'entrée déclarée, provenance d'entraînement, modèle météo |
+| `data_type` | string | `historical_replay` seulement |
+| `fetched_at_utc`, `weather_issued_at_utc`, `published_at_utc` | timestamp | collecte à t, émission inconnue NULL, publication |
+
+Les identifiants et versions sont fournis par l'appelant : leur association effective au modèle ou au contenu des données n'est pas vérifiée par empreinte. `positive_probability` est une sortie brute non calibrée ; ce n'est ni un risque routier officiel ni une prédiction de fermeture. Les seuils des labels R3.3 doivent être conservés avec le modèle et sa sélection R3.5.
+
+### Publication et consommation R4
+
+`publish_run(fact, fact_path, manifest_path)` utilise les chemins explicitement fournis ; il ne les invente pas. Il effectue le MERGE du fait, relit et compare les lignes, puis écrit un manifeste Delta contenant `run_id`, identité/version du modèle, algorithme, versions et provenance des données, source météo, type, seuil, heure de publication, `row_count` long et `status=complete`. Un run identique peut être rejoué avec les mêmes données et la même heure de publication ; une réutilisation de l'identifiant avec un contenu différent est refusée. Les écritures dans les deux tables ne sont **pas atomiques entre elles**. Utiliser un seul écrivain, ne pas modifier les faits ou manifestes après publication, et faire consommer uniquement les runs complets ; un échec avant le marqueur laisse un run invisible pour R4. Ces garanties doivent encore être testées sous Delta réel, notamment en cas de panne. `read_complete_run(spark, fact_path, manifest_path, run_id)` sélectionne explicitement un run complet, vérifie ses clés et son nombre de lignes. Le comptage ne prouve pas l'intégrité cryptographique du contenu.
+
+R4 peut filtrer les lignes du run retenu par date, `weather_source_model`, `model_id` et `model_version`, puis joindre `zone_id` à `s3a://gold/bridge_zone_road` après choix explicite d'un `snapshot_sha256` et `buffer_radius_km`. La clé du pont est `(zone_id, road_segment_id, snapshot_sha256, buffer_radius_km)`. Pour agréger plusieurs zones, compter les `road_segment_id` distincts afin de ne pas compter deux fois un segment présent dans plusieurs zones. Ce sont des segments **potentiellement exposés** selon une correspondance spatiale approximative, jamais des routes fermées ou réellement dangereuses. Afficher le snapshot, le rayon, la source, la collecte et le caractère simulé ; ne pas additionner les prédictions de runs différents.
+
+### Utilisation et tests
+
+Dans une session Spark configurée, après avoir obtenu un `FrozenSelection` et un historique Gold :
+
+```python
+from datetime import datetime, timezone
+from machine_learning.inference.build_fact_vigilance import build_fact_vigilance, publish_run, read_complete_run
+
+published_at = datetime.now(timezone.utc)  # conserver cette valeur pour un éventuel retry
+vigilance, counts = build_fact_vigilance(
+    historical_fact, frozen, run_id=RUN_ID, model_id=MODEL_ID, model_version=MODEL_VERSION,
+    dataset_version=DATASET_VERSION, published_at_utc=published_at)
+publish_run(vigilance, FACT_PATH, MANIFEST_PATH)  # chemins nouveaux ou validés par l'équipe
+dashboard_rows = read_complete_run(spark, FACT_PATH, MANIFEST_PATH, RUN_ID)
+```
+
+Les valeurs en majuscules doivent être fournies et versionnées par l'équipe ; aucun modèle réel n'est fourni ici. Pour les tests locaux, reprendre les variables du venv Windows ci-dessus et lancer :
+
+```powershell
+& $env:PYSPARK_PYTHON -m pytest tests/unit/test_ml_inference.py -q -p no:cacheprovider
+```
+
+Les tests emploient un petit modèle synthétique en mémoire, sans sauvegarde ni service externe ; la publication Delta est simulée. Dans l'image Linux Spark 3.5.5/Delta 3.3.2 du projet, il reste à vérifier la sauvegarde puis relecture du modèle, la connexion aux données réelles, deux publications identiques, le refus d'un run modifié et la récupération après interruption avant marqueur. Aucun conteneur n'est démarré par ce sprint.
