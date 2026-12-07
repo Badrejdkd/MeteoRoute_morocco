@@ -20,6 +20,49 @@ chaque table, ainsi que le modèle et le seuil concernés. Les classes d'intensi
 météorologique du cube ne sont pas des prédictions ML. Les schémas complets
 et la signification des mesures figurent dans `analytics/README.md`.
 
+### Exposition routière historique validée
+
+- Pont : `s3a://gold/bridge_zone_road`, version Delta 0 ; 139 230 associations
+  pour 15 zones. Routes : `s3a://silver/osm_roads`, version 0, 428 580 segments.
+  Buffers : `s3a://silver/zone_buffers`, version 0, rayon 10 km, EPSG:4326.
+- Snapshot Geofabrik du 30 novembre 2026 : SHA-256
+  `777722012b9abff644530ad94ed1c8235153785a6e4804b2ffc0757dfe601518`.
+- Run d'exposition : `r3road_20261207_01`, sous
+  `s3a://gold/kpi_vigilance_road/r3road_20261207_01/` : tables Delta `zone`
+  (5 655 lignes), `period` (377 lignes) et `manifest` (`status = complete`).
+  Les trois sont à la version Delta 0. Le manifeste indique les versions et
+  runs de vigilance `r37d7_20261207_full_01` et KPI météo
+  `f1d652375c584ee7ad2d0c4c1037cae9`.
+- Clés : `(run_id, period_type, period_start, zone_id)` pour `zone` et
+  `(run_id, period_type, period_start)` pour `period`. Filtrer un seul run,
+  `period_type = 'day'` ou `'month'`, un snapshot et un rayon ; les dates sont UTC.
+- `zone` contient `decision_hours`, `vigilance_hours`, les mesures valides et
+  le cumul pluie / maximum rafales aux heures signalées, `road_segments_in_buffer`,
+  `exposed_segments`, et les KPI météo de la période préfixés `weather_`.
+  `period` contient `zones_in_vigilance`, `zone_vigilance_hours`, les mesures
+  météo des heures signalées, `road_segments_distinct` et
+  `exposed_segments_distinct`. Les noms, types et définitions complets figurent
+  dans `analytics/ROAD_VIGILANCE_SPEC.md`.
+
+Exemple Spark SQL après lecture des tables Delta en vues `road_period` et `road_manifest` :
+
+```sql
+SELECT p.period_start, p.zones_in_vigilance, p.exposed_segments_distinct
+FROM road_period p JOIN road_manifest m ON p.run_id = m.run_id
+WHERE m.status = 'complete' AND p.run_id = 'r3road_20261207_01'
+  AND p.period_type = 'month'
+  AND p.snapshot_sha256 = '777722012b9abff644530ad94ed1c8235153785a6e4804b2ffc0757dfe601518'
+  AND p.buffer_radius_km = 10.0;
+```
+
+Un segment est dit potentiellement exposé si au moins une zone contenant ce
+segment a au moins une décision positive durant la période ; il est compté une
+fois dans le total distinct. Cela ne prouve pas une exposition simultanée à un
+phénomène, un accident, un danger réel ou une route fermée. Le réseau OSM de
+novembre 2026 est projeté rétrospectivement sur la météo 2025 ; il n'est pas un
+historique vérifié du réseau. Afficher les mentions © OpenStreetMap contributors
+et ODbL et conserver la provenance Geofabrik.
+
 ## Vigilance historique 2025
 
 Le run vérifié `r37d7_20261207_full_01` contient 131 400 lignes pour 15 zones,
