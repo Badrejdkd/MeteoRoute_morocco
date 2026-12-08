@@ -410,5 +410,27 @@ Validation du 28 novembre 2026 : 657 360 observations historiques, 450 observati
 
 ---
 
+## 13. Transfert R3 vers R4
+
+Pour récupérer le code publié sans fusionner dans `main` :
+
+```bash
+git fetch origin
+git switch --track origin/feature/r3-analytics-ml
+```
+
+Si la branche locale existe déjà, utiliser `git switch feature/r3-analytics-ml`,
+puis `git pull --ff-only`. Git ne transfère pas les données Delta : demander les
+archives R3 séparément et suivre leur `README_R4.md` pour restaurer les tables
+dans un stockage MinIO adapté, sans écraser de données existantes.
+
+Après restauration, le [contrat R4](machine_learning/inference/CONTRAT_R4.md)
+indique les chemins Gold, les `run_id` validés, les filtres et les exemples de
+lecture Spark SQL. Le [rapport R3](analytics/RAPPORT_R3_FINAL.md) présente les
+résultats et les limites de la simulation historique. Le réseau OSM de 2026 est
+projeté sur 2025 : une exposition ne signifie pas une route fermée.
+
+---
+
 *Données météo : Open-Meteo (CC BY 4.0) · Réseau routier : © OpenStreetMap contributors (ODbL).
 Indicateur pédagogique : ce projet n'émet jamais d'avis officiel de circulation.*
