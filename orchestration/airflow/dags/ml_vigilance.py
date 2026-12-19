@@ -1,7 +1,7 @@
 
 """R4 - Orchestration de la validation ML historique."""
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from airflow import DAG
 from airflow.providers.apache.spark.operators.spark_submit import (
@@ -19,8 +19,7 @@ with DAG(
     max_active_runs=1,
     default_args={
         "owner": "R4-sofia-orchestration",
-        "retries": 1,
-        "retry_delay": timedelta(minutes=2),
+        "retries": 0,
     },
     tags=["R4", "ML", "vigilance", "validation"],
 ) as dag:
@@ -33,7 +32,7 @@ with DAG(
         ),
         conn_id="spark_default",
         deploy_mode="client",
-        driver_memory="2g",
+        driver_memory="1g",
         conf={
             "spark.driver.host": "airflow-scheduler",
             "spark.driver.bindAddress": "0.0.0.0",
@@ -41,8 +40,8 @@ with DAG(
             "spark.sql.session.timeZone": "UTC",
             "spark.executor.memory": "1g",
             "spark.executor.cores": "1",
-            "spark.cores.max": "2",
-            "spark.sql.shuffle.partitions": "8",
+            "spark.cores.max": "1",
+            "spark.sql.shuffle.partitions": "4",
         },
         env_vars={"PYTHONPATH": PROJECT_ROOT},
     )

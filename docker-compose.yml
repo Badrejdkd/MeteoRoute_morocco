@@ -99,6 +99,9 @@ x-airflow-common: &airflow-common
   environment: &airflow-env
     <<: *lakehouse-rw-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__PARALLELISM: "2"
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "1"
+    AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-meteoroute}:${POSTGRES_PASSWORD:?definir POSTGRES_PASSWORD dans .env}@postgres:5432/airflow
     AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
     AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY:?definir AIRFLOW_WEBSERVER_SECRET_KEY dans .env}
@@ -170,7 +173,9 @@ services:
         mc admin user add lake "$$RW_KEY" "$$RW_SECRET"
         mc admin policy attach lake readwrite --user "$$RW_KEY" || true
         mc admin user add lake "$$RO_KEY" "$$RO_SECRET"
-        mc admin policy attach lake readonly --user "$$RO_KEY" || true
+        printf '%s\n' '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":["arn:aws:s3:::gold"]},{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::gold/*"]}]}' > /tmp/dashboard-gold.json
+        mc admin policy create lake dashboard-gold-read /tmp/dashboard-gold.json
+        mc admin policy attach lake dashboard-gold-read --user "$$RO_KEY"
         echo "MinIO pret : buckets bronze/silver/gold/quarantine/mlflow + comptes RW et RO"
     restart: "no"
 
