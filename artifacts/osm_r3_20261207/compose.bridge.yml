@@ -1,0 +1,3 @@
+services:
+  ingestion:
+    mem_limit: 1200m
