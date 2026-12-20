@@ -6,7 +6,8 @@ from pyspark.sql import functions as F, types as T
 from common.spark_session import get_spark
 from common.zones import load_zones
 from analytics.gold_utils import merge_delta, set_utc, validate_keys
-from analytics.build_facts import ARCHIVE_TABLE, FORECAST_TABLE, ZONE_TABLE, DATE_TABLE, build_fact
+from analytics.build_facts import (ARCHIVE_TABLE, FORECAST_TABLE, ZONE_TABLE, DATE_TABLE, build_fact,
+                                   resolve_forecast_table)
 
 
 def build_zones(spark):
@@ -38,8 +39,10 @@ def build_dates(fact):
             .withColumn("gold_job", F.lit("build_dimensions")))
 
 
-def run(spark, archive_table=ARCHIVE_TABLE, forecast_table=None, zone_table=ZONE_TABLE, date_table=DATE_TABLE):
+def run(spark, archive_table=ARCHIVE_TABLE, forecast_table=None, zone_table=ZONE_TABLE, date_table=DATE_TABLE,
+        forecast_optional=False):
     set_utc(spark)
+    forecast_table = resolve_forecast_table(spark, forecast_table, forecast_optional)
     archive = spark.read.format("delta").load(archive_table)
     forecast = spark.read.format("delta").load(forecast_table) if forecast_table else None
     fact = build_fact(archive, forecast)
@@ -55,12 +58,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive-table", default=ARCHIVE_TABLE)
     parser.add_argument("--forecast-table", default=None, help=f"Activer les prévisions futures, p. ex. {FORECAST_TABLE}")
+    parser.add_argument("--forecast-optional", action="store_true",
+                        help="Ignorer --forecast-table si la table n'existe pas encore (streaming non démarré)")
     parser.add_argument("--zone-table", default=ZONE_TABLE)
     parser.add_argument("--date-table", default=DATE_TABLE)
     args = parser.parse_args()
     spark = get_spark("build_dimensions")
     try:
-        run(spark, args.archive_table, args.forecast_table, args.zone_table, args.date_table)
+        run(spark, args.archive_table, args.forecast_table, args.zone_table, args.date_table,
+            forecast_optional=args.forecast_optional)
     finally:
         spark.stop()
 

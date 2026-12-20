@@ -16,6 +16,11 @@ PROJECT_ROOT = "/opt/meteoroute"
 # ==========================================
 
 SILVER_METEO = Dataset("s3a://silver/meteo_hourly")
+SILVER_FORECAST_TABLE = "s3a://silver/meteo_forecast"
+
+# Architecture Lambda : la voie temps réel (Forecast Silver) rejoint l'historique dans Gold.
+# --forecast-optional garde le DAG utilisable tant que le streaming n'a rien publié.
+FORECAST_ARGS = ["--forecast-table", SILVER_FORECAST_TABLE, "--forecast-optional"]
 
 GOLD_DIM_ZONE = Dataset("s3a://gold/dim_zone")
 GOLD_DIM_DATE = Dataset("s3a://gold/dim_date")
@@ -64,6 +69,7 @@ with DAG(
     build_dimensions = SparkSubmitOperator(
         task_id="build_dimensions",
         application=f"{PROJECT_ROOT}/analytics/build_dimensions.py",
+        application_args=FORECAST_ARGS,
         conn_id="spark_default",
         deploy_mode="client",
         driver_memory="2g",
@@ -75,6 +81,7 @@ with DAG(
     build_facts = SparkSubmitOperator(
         task_id="build_facts",
         application=f"{PROJECT_ROOT}/analytics/build_facts.py",
+        application_args=FORECAST_ARGS,
         conn_id="spark_default",
         deploy_mode="client",
         driver_memory="2g",
