@@ -9,7 +9,7 @@ avec Kafka, NiFi, Spark, Airflow, MLflow et Grafana dans Docker Compose.
 | R1 — Ingestion & flux | Sources → Bronze (archive, temps réel, OSM) | ✅ Prêt | ce fichier + [`ingestion/README.md`](ingestion/README.md) |
 | R2 — Lakehouse & SIG | Bronze → Silver, qualité, jointure spatiale | ✅ Prêt | [`README_douaekouchih.md`](README_douaekouchih.md) |
 | R3 — Analytique & ML | Gold, cube, 3 modèles MLlib | ✅ Prêt| voir le Readme Yasser Hadli
-| R4 — Orchestration & supervision | Airflow, dashboard, Grafana | à compléter | — |
+| R4 — Orchestration & supervision | Airflow, dashboard, Grafana | ✅ Prêt | voir le Readme sofia hazim|
 
 ---
 
