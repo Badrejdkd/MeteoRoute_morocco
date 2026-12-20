@@ -88,8 +88,10 @@ def test_final_test_boundaries_and_provenance(spark):
         evaluate_final_test(selection, frame.limit(0))
 
 
-def test_local_mlflow_logging(tmp_path):
+def test_local_mlflow_logging(tmp_path, monkeypatch):
     mlflow = pytest.importorskip('mlflow')
+    # MLflow 3.x refuse le stockage fichier sauf autorisation explicite ; le test reste sans serveur.
+    monkeypatch.setenv('MLFLOW_ALLOW_FILE_STORE', 'true')
     from mlflow.tracking import MlflowClient
     frozen = FrozenSelection('a', object(), .4, 'best_match', 10., 60., 'synthetic:v1')
     metric = {'threshold': .4, 'pr_auc': .75, 'tp': 1, 'fp': 2, 'tn': 3, 'fn': 4,

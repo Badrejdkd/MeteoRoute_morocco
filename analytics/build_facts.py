@@ -51,9 +51,21 @@ def build_fact(archive, forecast=None):
             .withColumn("gold_job", F.lit("build_facts")))
 
 
+def resolve_forecast_table(spark, forecast_table, optional=False):
+    """Avec optional, une table Forecast absente laisse Gold sur l'historique seul (voie batch)."""
+    if not forecast_table or not optional:
+        return forecast_table
+    from delta.tables import DeltaTable
+    if DeltaTable.isDeltaTable(spark, forecast_table):
+        return forecast_table
+    print(f"Forecast absent ({forecast_table}) : publication Gold sur l'historique seul", flush=True)
+    return None
+
+
 def run(spark, archive_table=ARCHIVE_TABLE, forecast_table=None, fact_table=FACT_TABLE,
-        zone_table=ZONE_TABLE, date_table=DATE_TABLE):
+        zone_table=ZONE_TABLE, date_table=DATE_TABLE, forecast_optional=False):
     set_utc(spark)
+    forecast_table = resolve_forecast_table(spark, forecast_table, forecast_optional)
     archive = spark.read.format("delta").load(archive_table)
     forecast = spark.read.format("delta").load(forecast_table) if forecast_table else None
     fact = build_fact(archive, forecast)
@@ -74,13 +86,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive-table", default=ARCHIVE_TABLE)
     parser.add_argument("--forecast-table", default=None, help=f"Activer les prévisions futures, p. ex. {FORECAST_TABLE}")
+    parser.add_argument("--forecast-optional", action="store_true",
+                        help="Ignorer --forecast-table si la table n'existe pas encore (streaming non démarré)")
     parser.add_argument("--fact-table", default=FACT_TABLE)
     parser.add_argument("--zone-table", default=ZONE_TABLE)
     parser.add_argument("--date-table", default=DATE_TABLE)
     args = parser.parse_args()
     spark = get_spark("build_facts")
     try:
-        run(spark, args.archive_table, args.forecast_table, args.fact_table, args.zone_table, args.date_table)
+        run(spark, args.archive_table, args.forecast_table, args.fact_table, args.zone_table, args.date_table,
+            forecast_optional=args.forecast_optional)
     finally:
         spark.stop()
 

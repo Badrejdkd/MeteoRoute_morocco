@@ -1,0 +1,118 @@
+{
+  "class_counts": {
+    "train": {
+      "0": 373786,
+      "1": 20279
+    },
+    "validation": {
+      "0": 124210,
+      "1": 7505
+    }
+  },
+  "selected_on_validation": "gbt",
+  "models": {
+    "logistic_regression": {
+      "training_seconds": 9.7,
+      "threshold": 0.4,
+      "validation": {
+        "pr_auc": 0.7549140738492566,
+        "precision": 0.7137853740543569,
+        "recall": 0.6788807461692206,
+        "f1": 0.6958956497985386,
+        "tp": 5095,
+        "fp": 2043,
+        "tn": 122167,
+        "fn": 2410
+      },
+      "test": {
+        "pr_auc": 0.7098225298066297,
+        "precision": 0.7233970563356454,
+        "recall": 0.5994672648254591,
+        "f1": 0.6556271082490034,
+        "tp": 4276,
+        "fp": 1635,
+        "tn": 122587,
+        "fn": 2857
+      }
+    },
+    "random_forest": {
+      "training_seconds": 6.8,
+      "threshold": 0.3,
+      "validation": {
+        "pr_auc": 0.6683914620201875,
+        "precision": 0.715774051766238,
+        "recall": 0.5858760826115923,
+        "f1": 0.6443434935521688,
+        "tp": 4397,
+        "fp": 1746,
+        "tn": 122464,
+        "fn": 3108
+      },
+      "test": {
+        "pr_auc": 0.626889558116638,
+        "precision": 0.6950417629287364,
+        "recall": 0.5482966493761391,
+        "f1": 0.6130094043887148,
+        "tp": 3911,
+        "fp": 1716,
+        "tn": 122506,
+        "fn": 3222
+      }
+    },
+    "gbt": {
+      "training_seconds": 6.6,
+      "threshold": 0.3,
+      "validation": {
+        "pr_auc": 0.7797374740679323,
+        "precision": 0.7305802682246714,
+        "recall": 0.7331112591605596,
+        "f1": 0.7318435754189944,
+        "tp": 5502,
+        "fp": 2029,
+        "tn": 122181,
+        "fn": 2003
+      },
+      "test": {
+        "pr_auc": 0.7570059158082877,
+        "precision": 0.7122916963395528,
+        "recall": 0.7011075283891771,
+        "f1": 0.7066553624417126,
+        "tp": 5001,
+        "fp": 2020,
+        "tn": 122202,
+        "fn": 2132
+      }
+    },
+    "persistence": {
+      "training_seconds": 0.0,
+      "threshold": 1.0,
+      "validation": {
+        "pr_auc": 0.7053884964762456,
+        "precision": 0.836113125453227,
+        "recall": 0.6145236508994004,
+        "f1": 0.7083941325551033,
+        "tp": 4612,
+        "fp": 904,
+        "tn": 123306,
+        "fn": 2893
+      },
+      "test": {
+        "pr_auc": 0.6676640026324514,
+        "precision": 0.8199804113614104,
+        "recall": 0.5868498527968596,
+        "f1": 0.6840987089393692,
+        "tp": 4186,
+        "fp": 919,
+        "tn": 123303,
+        "fn": 2947
+      }
+    }
+  },
+  "generated_at_utc": "2026-12-20 16:30 UTC",
+  "fact_table": "s3a://gold/fact_meteo_hourly",
+  "source_model": "best_match",
+  "precip_threshold_mm": 10.0,
+  "gust_threshold_kmh": 50.0,
+  "quick": true,
+  "seed": 42
+}

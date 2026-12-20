@@ -175,7 +175,8 @@ services:
         mc admin user add lake "$$RO_KEY" "$$RO_SECRET"
         printf '%s\n' '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":["arn:aws:s3:::gold"]},{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::gold/*"]}]}' > /tmp/dashboard-gold.json
         mc admin policy create lake dashboard-gold-read /tmp/dashboard-gold.json
-        mc admin policy attach lake dashboard-gold-read --user "$$RO_KEY"
+        mc admin policy attach lake dashboard-gold-read --user "$$RO_KEY" || true
+        mc admin policy detach lake readonly --user "$$RO_KEY" || true
         echo "MinIO pret : buckets bronze/silver/gold/quarantine/mlflow + comptes RW et RO"
     restart: "no"
 
