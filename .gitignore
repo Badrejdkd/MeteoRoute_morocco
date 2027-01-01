@@ -13,3 +13,7 @@ checkpoints/
 # Fichiers locaux, hors dépôt d'équipe
 Claude outputs/
 docker-compose-1.yml
+
+# Interface React
+dashboard-react/web/node_modules/
+dashboard-react/web/dist/
